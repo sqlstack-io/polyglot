@@ -735,6 +735,13 @@ impl<'a> Resolver<'a> {
             .is_some()
     }
 
+    /// Whether some source's columns are unknown: it has none listed, or a star.
+    pub(crate) fn has_unknown_columns(&mut self) -> bool {
+        self.resolved_source_columns().any(|(_, source)| {
+            source.columns.is_empty() || source.columns.iter().any(|column| column == "*")
+        })
+    }
+
     /// Get all sources that contain a given column
     pub fn sources_for_column(&mut self, column_name: &str) -> Vec<String> {
         let normalized_column_name = normalize_column_name(column_name, self.dialect);

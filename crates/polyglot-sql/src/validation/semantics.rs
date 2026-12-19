@@ -285,7 +285,13 @@ fn grouping(
         .iter()
         .map(|group| without_type_markers(group, marked))
         .collect();
+    let open = resolver.has_unknown_columns();
     let mut column_key = |column: &Column| {
+        // Only sources with unknown columns can hold a name no source with known columns offers.
+        let unseen = open
+            && resolver
+                .sources_for_column(&crate::binding::identifier_name(&column.name))
+                .is_empty();
         let table = column
             .table
             .as_ref()
@@ -307,15 +313,40 @@ fn grouping(
                     None
                 }
             });
-        (table, key(&column.name))
+        ((table, key(&column.name)), unseen)
     };
     let grouped_columns: HashSet<_> = groups
         .iter()
         .filter_map(|node| match node {
-            Expression::Column(column) => Some(column_key(column)),
+            Expression::Column(column) => Some(column_key(column).0),
             _ => None,
         })
         .collect();
+    // An unqualified key only sources with unknown columns can hold is one relation's column: the
+    // first read naming a relation for it claims it, and a read naming another stays ungrouped.
+    let mut claims: HashMap<String, String> = HashMap::new();
+    let mut grouped = |column: &Column| {
+        let ((table, name), unseen) = column_key(column);
+        if grouped_columns.contains(&(table.clone(), name.clone())) {
+            return true;
+        }
+        if !unseen {
+            return false;
+        }
+        match table {
+            Some(read) => {
+                sources.contains(&read)
+                    && grouped_columns.contains(&(None, name.clone()))
+                    && *claims.entry(name).or_insert_with(|| read.clone()) == read
+            }
+            None => grouped_columns.iter().any(|(grouped_table, grouped_name)| {
+                grouped_table
+                    .as_ref()
+                    .is_some_and(|grouped| sources.contains(grouped))
+                    && *grouped_name == name
+            }),
+        }
+    };
     // Only use declared keys of a single physical source, and only for dialects
     // that recognize that functional dependency. Missing key metadata is not proof.
     let dependent = matches!(dialect, DialectType::PostgreSQL)
@@ -394,7 +425,7 @@ fn grouping(
                 continue;
             }
             if let Expression::Column(column) = node {
-                if grouped_columns.contains(&column_key(column)) {
+                if grouped(column) {
                     continue;
                 }
                 if allow_aliases && column.table.is_none() {
